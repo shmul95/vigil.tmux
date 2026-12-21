@@ -31,24 +31,24 @@ render_usage() {
 	[ "$output" = '#[fg=white]2 Vigil #[fg=red]●#[default]' ]
 }
 
-@test "DEEPSEEK-02: a cached USD balance renders as \$X.XX in its fixed color" {
+@test "DEEPSEEK-02: a cached balance renders as a bare dot in its fixed color, no amount" {
 	printf '%s\n' '{"deepseek":{"usd":"12.34","cny":"88.00","fetched_at":"2026-11-18T08:00:00Z","error":null}}' >"$CACHE"
 	run render_usage
 	[[ "$output" == *'#[fg=#4d6bfe]'* ]]
-	[[ "$output" == *'$12.34'* ]]
-	[[ "$output" != *'88.00'* ]]
+	[[ "$output" == *'●'* ]]
+	[[ "$output" != *'12.34'* && "$output" != *'88.00'* ]]
 }
 
-@test "DEEPSEEK-02: a CNY-only balance converts to an estimated \$X.XX with a ≈ marker" {
+@test "DEEPSEEK-02: a CNY-only balance also renders as a bare dot" {
 	printf '%s\n' '{"deepseek":{"cny":"71.00","fetched_at":"2026-11-18T08:00:00Z","error":null}}' >"$CACHE"
 	run render_usage
-	[[ "$output" == *'≈$10.00'* ]]
+	[[ "$output" == *'●'* && "$output" != *'71'* ]]
 }
 
 @test "DEEPSEEK-03: an error state is clearly marked, never silently wrong" {
 	printf '%s\n' '{"deepseek":{"usd":"12.34","cny":"88.00","fetched_at":"2026-11-18T08:00:00Z","error":"fetch failed (exit 22)"}}' >"$CACHE"
 	run render_usage
-	[[ "$output" == *'!$12.34'* ]]
+	[[ "$output" == *'!●'* ]]
 }
 
 @test "DEEPSEEK-03: an error with no cached values renders a marked placeholder" {
@@ -60,7 +60,7 @@ render_usage() {
 @test "RENDER-02: a cache older than 45 minutes is marked stale" {
 	printf '%s\n' '{"deepseek":{"usd":"1.00","cny":"7.00","fetched_at":"2020-01-01T00:00:00Z","error":null}}' >"$CACHE"
 	run render_usage
-	[[ "$output" == *'~$1.00'* ]]
+	[[ "$output" == *'~●'* ]]
 }
 
 @test "CLAUDE render path: both windows under threshold render two filled dots" {
@@ -91,7 +91,7 @@ render_usage() {
 	printf '%s\n' '{"deepseek":{"usd":"1.00","cny":"7.00","fetched_at":"2999-01-01T00:00:00Z","error":null}}' >"$CACHE"
 	run render_status
 	[[ "$output" == '#[fg=white]2 Vigil #[fg=red]●#[default] '* ]]
-	[[ "$output" == *'$1.00'* ]]
+	[[ "$output" == *'●'*'●'* ]]
 }
 
 @test "RENDER-01: the render path contains no network client" {

@@ -91,9 +91,26 @@ cache_claude_rates() {
 
 cache_claude_rates
 
+# Usage segment (cache-only), appended after the wrapped command's output
+# unless VIGIL_STATUSLINE_USAGE=0, which restores the byte-identical
+# passthrough.
+append_usage() {
+	[[ "${VIGIL_STATUSLINE_USAGE:-1}" == "0" ]] && return 0
+	local seg
+	seg="$(vigil_usage_statusline 2>/dev/null)" || return 0
+	[[ -n "$seg" ]] && { ((${nl_ended:-0})) || printf '\n'; printf '%s' "$seg"; }
+	return 0
+}
+
 if (($#)); then
-	cat "$input_file" | "$@"
-	exit $?
+	out_file="$(mktemp)" || { cat "$input_file" | "$@"; exit $?; }
+	cat "$input_file" | "$@" >"$out_file"
+	rc=$?
+	cat "$out_file"
+	[[ -s "$out_file" && "$(tail -c1 "$out_file" | od -An -c | tr -d " ")" == "\\n" ]] && nl_ended=1 || nl_ended=0
+	rm -f "$out_file"
+	append_usage
+	exit $rc
 fi
 
 exit 0

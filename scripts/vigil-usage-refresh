@@ -98,6 +98,59 @@ refresh_deepseek() {
 	atomic_write "$new"
 }
 
+
+# GLM (Z.ai Coding Plan) quota. Uses Z.ai's UNDOCUMENTED monitor endpoint
+# (the one community usage tools read); it may change without notice, so
+# every failure is recorded as an error, never as a number. The key is sent
+# raw in Authorization (NO "Bearer" prefix). Windows are classified by
+# position among TOKENS_LIMIT entries: first = 5h, second = weekly.
+refresh_glm() {
+	local key="${GLM_API_KEY:-}" now body rc=0 gl new
+	now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+	if [[ -z "$key" ]]; then
+		# Not configured: drop any entry instead of showing a permanent error.
+		new="$(jq -c 'del(.glm)' <<<"$(old_cache)")" && atomic_write "$new"
+		return 0
+	fi
+
+	body="$(curl -fsS --max-time 10 -H "Authorization: $key" \
+		-H 'Accept-Language: en-US,en' -H 'Content-Type: application/json' \
+		"${GLM_QUOTA_URL:-https://api.z.ai/api/monitor/usage/quota/limit}")" || rc=$?
+	if ((rc != 0)); then
+		echo "vigil-usage-refresh: glm fetch failed (curl exit $rc)" >&2
+		record_error glm "fetch failed (exit $rc)"
+		return 0
+	fi
+
+	# {success:false} (e.g. "user has no coding plan", pay-as-you-go key): there
+	# is no quota to show, so drop any cached entry rather than flag an error.
+	if jq -e '.success == false' >/dev/null 2>&1 <<<"$body"; then
+		new="$(jq -c 'del(.glm)' <<<"$(old_cache)")" && atomic_write "$new"
+		return 0
+	fi
+
+	if ! gl="$(jq -ce --arg now "$now" '
+		[.data.limits[]? | select(.type == "TOKENS_LIMIT")] as $t
+		| if ($t | length) == 0 then error("no TOKENS_LIMIT") else
+		  {five_hour_pct: ($t[0].percentage // null),
+		   seven_day_pct: ($t[1].percentage // null),
+		   five_hour_resets_at: (($t[0].nextResetTime // null) | if . then ./1000 | floor else null end),
+		   seven_day_resets_at: (($t[1].nextResetTime // null) | if . then ./1000 | floor else null end),
+		   fetched_at: $now,
+		   error: null} end
+	' <<<"$body" 2>/dev/null)"; then
+		echo "vigil-usage-refresh: glm response malformed" >&2
+		record_error glm "malformed response"
+		return 0
+	fi
+
+	local old new
+	old="$(old_cache)"
+	new="$(jq -c --argjson g "$gl" '.glm = $g' <<<"$old")"
+	atomic_write "$new"
+}
+
 # Best-effort republish after new data lands (RENDER-01). The timer runs
 # outside tmux, so vigil_publish_state's $TMUX guard does not apply here;
 # instead we reach the default tmux server directly (works from cron for
@@ -121,6 +174,7 @@ republish() {
 }
 
 refresh_deepseek
+refresh_glm
 republish
 
 exit 0

@@ -45,7 +45,7 @@ EOF
 @test "CLAUDE-01: the wrapped command receives identical stdin and its output is returned" {
 	LC_ALL=C
 	sample_stdin >"$WRAPPED_STDIN.expected"
-	out="$(sample_stdin | "$CAPTURE" "$WRAPPED")"
+	out="$(sample_stdin | VIGIL_STATUSLINE_USAGE=0 "$CAPTURE" "$WRAPPED")"
 	[ "$out" = "ORIGINAL-STATUS" ]
 	cmp -s "$WRAPPED_STDIN" "$WRAPPED_STDIN.expected"
 }
@@ -101,4 +101,39 @@ EOF
 	run bash -c 'printf "%s" "{\"rate_limits\":{\"five_hour\":{\"used_percentage\":5}}}" | "$1" "$2"' _ "$CAPTURE" "$WRAPPED"
 	[ "$status" -eq 0 ]
 	[[ "$output" == *"ORIGINAL-STATUS"* ]]
+}
+
+@test "USAGE-SEG: usage segment is appended after the wrapped output, and can be disabled" {
+	out="$(sample_stdin | "$CAPTURE" "$WRAPPED")"
+	[[ "$out" == *"ORIGINAL-STATUS"* ]]
+	[[ "$out" == *"CL"*"5h"*"42%"*"7d"*"17%"* ]]
+	out="$(sample_stdin | VIGIL_STATUSLINE_USAGE=0 "$CAPTURE" "$WRAPPED")"
+	[ "$out" = "ORIGINAL-STATUS" ]
+}
+
+@test "USAGE-SEG: deepseek balance from the cache shows up alongside Claude" {
+	printf '%s' '{"deepseek":{"usd":"0.00","cny":"8.93","fetched_at":"2099-01-01T00:00:00Z","error":null}}' >"$CACHE"
+	out="$(sample_stdin | "$CAPTURE" "$WRAPPED")"
+	[[ "$out" == *'DS 8.93元'* ]]
+	[[ "$out" == *"5h"*"42%"* ]]
+}
+
+@test "USAGE-SEG: a USD-only balance is converted to an estimated yuan figure" {
+	printf '%s' '{"deepseek":{"usd":"10.00","fetched_at":"2099-01-01T00:00:00Z","error":null}}' >"$CACHE"
+	out="$(sample_stdin | "$CAPTURE" "$WRAPPED")"
+	[[ "$out" == *'DS ≈71元'* ]]
+}
+
+@test "USAGE-SEG: glm quota windows render next to the other providers" {
+	printf '%s' '{"glm":{"five_hour_pct":30,"seven_day_pct":12,"fetched_at":"2099-01-01T00:00:00Z","error":null}}' >"$CACHE"
+	out="$(sample_stdin | "$CAPTURE" "$WRAPPED")"
+	[[ "$out" == *"GL"*"5h"*"30%"*"7d"*"12%"* ]]
+}
+
+@test "USAGE-SEG: usage goes on its own second line, with 10-block bars" {
+	out="$(sample_stdin | "$CAPTURE" "$WRAPPED")"
+	[ "$(printf '%s\n' "$out" | head -1)" = "ORIGINAL-STATUS" ]
+	second="$(printf '%s\n' "$out" | sed -n 2p)"
+	[[ "$second" == *"████░░░░░░ 42%"* ]]
+	[[ "$second" == *"█░░░░░░░░░ 17%"* ]]
 }

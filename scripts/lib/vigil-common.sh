@@ -408,14 +408,12 @@ vigil_usage_segment() {
 			marker="~"
 		fi
 	fi
-	if [[ -n "$ds_usd" ]]; then
-		ds="${marker}\$${ds_usd}"
-	elif [[ -n "$ds_cny" ]]; then
-		local est
-		est="$(awk -v cny="$ds_cny" -v rate="$rate" 'BEGIN { printf "%.2f", cny / rate }' 2>/dev/null)"
-		[[ -n "$est" ]] && ds="${marker}≈\$${est}"
-	elif [[ -n "$ds_err" ]]; then
+	# No amounts in tmux (the numbers live in the Claude Code status line):
+	# a single dot says "balance known", with the same ~ / ! markers.
+	if [[ -n "$ds_err" && -z "$ds_usd" && -z "$ds_cny" ]]; then
 		ds="!DS"
+	elif [[ -n "$ds_usd" || -n "$ds_cny" ]]; then
+		ds="${marker}●"
 	fi
 	if [[ -n "$ds" ]]; then
 		out="#[fg=#4d6bfe]${ds}#[default]"
@@ -443,6 +441,45 @@ vigil_usage_segment() {
 	fi
 
 	printf '%s' "$out"
+}
+
+# vigil_usage_statusline — plain-text, ANSI-coloured usage segment for the
+# Claude Code status line (not tmux). Cache-only, never touches the network.
+# One entry per provider with data: "CL 5h 12% 7d 40%" / "DS $1.26".
+# "~" = stale (>45 min), "!" = last refresh failed. Prints nothing when
+# there is nothing to show.
+vigil_usage_statusline() {
+	local cache now
+	cache="$(vigil_usage_cache_file)"
+	[[ -s "$cache" ]] || return 0
+	command -v jq >/dev/null 2>&1 || return 0
+	now="$(date +%s)"
+	jq -r --argjson now "$now" --arg rate "${VIGIL_DEEPSEEK_CNY_PER_USD:-7.1}" '
+		def mark($p): if ($p.error // "") != "" then "!"
+			elif (($p.fetched_at // "") != "" and
+			      ($now - ($p.fetched_at | fromdateiso8601)) > 2700) then "~" else "" end;
+		def col($rgb; $t): "\u001b[38;2;\($rgb)m\($t)\u001b[0m";
+		# 10-block bar, same look and thresholds as the GSD context meter.
+		def bar($p):
+			([($p | floor), 0] | max | [., 100] | min) as $u
+			| ($u / 10 | floor) as $f
+			| (if $u < 50 then "32" elif $u < 65 then "33" elif $u < 80 then "38;5;208" else "31" end) as $c
+			| "\u001b[\($c)m" + ([range($f)] | map("█") | join("")) + ([range(10 - $f)] | map("░") | join("")) + " \($u)%\u001b[0m";
+		def windows($tag; $rgb; $p):
+			if ($p.five_hour_pct // null) != null or ($p.seven_day_pct // null) != null
+			then col($rgb; $tag + mark($p))
+			     + (if $p.five_hour_pct != null then " 5h " + bar($p.five_hour_pct) else "" end)
+			     + (if $p.seven_day_pct != null then " 7d " + bar($p.seven_day_pct) else "" end)
+			elif ($p.error // "") != "" then col($rgb; $tag + " !") else empty end;
+		[ (.claude // empty | windows("CL"; "217;119;87"; .)),
+		  (.deepseek // empty | . as $d
+		   | if ($d.cny // "") != "" then col("77;107;254"; "DS " + mark($d) + "\($d.cny)元")
+		     elif (($d.usd // "") != "" and (($d.usd | tonumber? // 0) > 0)) then
+		       col("77;107;254"; "DS " + mark($d) + "≈\((($d.usd | tonumber) * ($rate | tonumber) * 100 | round) / 100)元")
+		     elif ($d.error // "") != "" then col("77;107;254"; "DS !") else empty end),
+		  (.glm // empty | windows("GL"; "86;182;194"; .))
+		] | join("  ")
+	' "$cache" 2>/dev/null || return 0
 }
 
 # vigil_render_status <count> <auto> — the ONLY place the status format
