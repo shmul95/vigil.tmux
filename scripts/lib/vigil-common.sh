@@ -70,21 +70,6 @@ vigil_runtime_dir() {
 	printf '%s/vigil/%s' "$base" "$socket_name"
 }
 
-# vigil_usage_cache_file — echoes the usage/balance cache path (v1.2).
-#
-# Deliberately NOT scoped to a tmux socket: the cache is written by a
-# systemd timer (which runs with no $TMUX and therefore resolves a
-# different socket name) and read by the renderer inside tmux. Both must
-# agree, so this is a single per-UID path under $XDG_RUNTIME_DIR.
-# VIGIL_USAGE_CACHE is the test/config seam.
-vigil_usage_cache_file() {
-	if [[ -n "${VIGIL_USAGE_CACHE:-}" ]]; then
-		printf '%s' "$VIGIL_USAGE_CACHE"
-		return
-	fi
-	printf '%s/vigil-usage-%s.json' "${XDG_RUNTIME_DIR:-/tmp}" "$(id -u)"
-}
-
 # vigil_queue_file — echoes the path to this runtime dir's queue.json.
 vigil_queue_file() {
 	printf '%s/queue.json' "$(vigil_runtime_dir)"
@@ -346,157 +331,15 @@ vigil_read_queue_count() {
 	printf '%s' "$count"
 }
 
-# _vigil_usage_dot <pct|empty> <threshold> — "●" below <threshold>,
-# "○" at or above it (near/at exhaustion), "◌" when <pct> is empty (no
-# cached value for that window). Pure arithmetic, no network/cache I/O.
-_vigil_usage_dot() {
-	local pct="$1" threshold="$2"
-	[[ -n "$pct" ]] || { printf '◌'; return; }
-	awk -v p="$pct" -v t="$threshold" 'BEGIN { print (p + 0 >= t) ? "○" : "●" }'
-}
-
-# vigil_usage_segment — render the cached provider usage/balance (v1.2/v1.3).
-# Cache-only: NEVER performs network I/O (RENDER-02), so it is safe on
-# every status redraw. Prints nothing when the cache is absent, empty,
-# or unreadable. Fixed provider colors identify each entry; no name text.
-# DeepSeek #4d6bfe, Claude #d97757.
-#
-# DeepSeek renders as a single dollar figure: the API's own USD balance
-# when present, otherwise its CNY balance converted at a fixed
-# approximate rate (VIGIL_DEEPSEEK_CNY_PER_USD, default 7.1 -- update
-# periodically; this is a local estimate, never a live lookup) and
-# prefixed with "≈" to flag it as such.
-#
-# Claude renders as two dots, one per rate-limit window (five_hour,
-# seven_day): "●" means under VIGIL_CLAUDE_EXHAUST_PCT (default 90),
-# "○" means at/over it, "◌" means that window had no cached percentage.
-#
-# Markers (prefixed before either provider's text): "!" = the last
-# refresh/capture failed, "~" = cache older than 45 min.
-vigil_usage_segment() {
-	local cache now fields
-	cache="$(vigil_usage_cache_file)"
-	[[ -s "$cache" ]] || return 0
-	command -v jq >/dev/null 2>&1 || return 0
-
-	now="$(date +%s)"
-	# Read every field in one jq pass. The separator is U+001F, NOT a
-	# tab: tab is IFS whitespace, so `read` would collapse runs of
-	# empty fields and silently shift every value.
-	fields="$(jq -r --argjson now "$now" '
-		[ (.deepseek.usd // ""),
-		  (.deepseek.cny // ""),
-		  (.deepseek.error // ""),
-		  (.deepseek.fetched_at // ""),
-		  (.claude.five_hour_pct // ""),
-		  (.claude.seven_day_pct // ""),
-		  (.claude.error // ""),
-		  (.claude.fetched_at // "") ] | map(tostring) | join("\u001f")
-	' "$cache" 2>/dev/null)" || return 0
-
-	local ds_usd ds_cny ds_err ds_at cl5 cl7 cl_err cl_at
-	IFS=$'\x1f' read -r ds_usd ds_cny ds_err ds_at cl5 cl7 cl_err cl_at <<<"$fields"
-
-	local out="" ds="" marker="" age rate
-	rate="${VIGIL_DEEPSEEK_CNY_PER_USD:-7.1}"
-	if [[ -n "$ds_err" ]]; then
-		marker="!"
-	elif [[ -n "$ds_at" ]]; then
-		age="$(jq -rn --arg t "$ds_at" --argjson now "$now" \
-			'($now - ($t | fromdateiso8601))' 2>/dev/null || printf '0')"
-		if [[ "$age" =~ ^[0-9]+$ ]] && ((age > 2700)); then
-			marker="~"
-		fi
-	fi
-	# No amounts in tmux (the numbers live in the Claude Code status line):
-	# a single dot says "balance known", with the same ~ / ! markers.
-	if [[ -n "$ds_err" && -z "$ds_usd" && -z "$ds_cny" ]]; then
-		ds="!DS"
-	elif [[ -n "$ds_usd" || -n "$ds_cny" ]]; then
-		ds="${marker}●"
-	fi
-	if [[ -n "$ds" ]]; then
-		out="#[fg=#4d6bfe]${ds}#[default]"
-	fi
-
-	local cl="" cl_marker="" cl_age threshold
-	threshold="${VIGIL_CLAUDE_EXHAUST_PCT:-90}"
-	if [[ -n "$cl_err" ]]; then
-		cl="!CL"
-	elif [[ -n "$cl5" || -n "$cl7" ]]; then
-		# Claude's cache is refreshed by the statusline wrapper rather
-		# than the timer; if the user has not used Claude for a while the
-		# cached percentages are stale. Mark them the same way (~).
-		if [[ -n "$cl_at" ]]; then
-			cl_age="$(jq -rn --arg t "$cl_at" --argjson now "$now" \
-				'($now - ($t | fromdateiso8601))' 2>/dev/null || printf '0')"
-			if [[ "$cl_age" =~ ^[0-9]+$ ]] && ((cl_age > 2700)); then
-				cl_marker="~"
-			fi
-		fi
-		cl="${cl_marker}$(_vigil_usage_dot "$cl5" "$threshold")$(_vigil_usage_dot "$cl7" "$threshold")"
-	fi
-	if [[ -n "$cl" ]]; then
-		out="${out:+$out }#[fg=#d97757]${cl}#[default]"
-	fi
-
-	printf '%s' "$out"
-}
-
-# vigil_usage_statusline — plain-text, ANSI-coloured usage segment for the
-# Claude Code status line (not tmux). Cache-only, never touches the network.
-# One entry per provider with data: "CL 5h 12% 7d 40%" / "DS $1.26".
-# "~" = stale (>45 min), "!" = last refresh failed. Prints nothing when
-# there is nothing to show.
-vigil_usage_statusline() {
-	local cache now
-	cache="$(vigil_usage_cache_file)"
-	[[ -s "$cache" ]] || return 0
-	command -v jq >/dev/null 2>&1 || return 0
-	now="$(date +%s)"
-	jq -r --argjson now "$now" --arg rate "${VIGIL_DEEPSEEK_CNY_PER_USD:-7.1}" '
-		def mark($p): if ($p.error // "") != "" then "!"
-			elif (($p.fetched_at // "") != "" and
-			      ($now - ($p.fetched_at | fromdateiso8601)) > 2700) then "~" else "" end;
-		def col($rgb; $t): "\u001b[38;2;\($rgb)m\($t)\u001b[0m";
-		# 10-block bar, same look and thresholds as the GSD context meter.
-		def bar($p):
-			([($p | floor), 0] | max | [., 100] | min) as $u
-			| ($u / 10 | floor) as $f
-			| (if $u < 50 then "32" elif $u < 65 then "33" elif $u < 80 then "38;5;208" else "31" end) as $c
-			| "\u001b[\($c)m" + ([range($f)] | map("█") | join("")) + ([range(10 - $f)] | map("░") | join("")) + " \($u)%\u001b[0m";
-		def windows($tag; $rgb; $p):
-			if ($p.five_hour_pct // null) != null or ($p.seven_day_pct // null) != null
-			then col($rgb; $tag + mark($p))
-			     + (if $p.five_hour_pct != null then " 5h " + bar($p.five_hour_pct) else "" end)
-			     + (if $p.seven_day_pct != null then " 7d " + bar($p.seven_day_pct) else "" end)
-			elif ($p.error // "") != "" then col($rgb; $tag + " !") else empty end;
-		[ (.claude // empty | windows("CL"; "217;119;87"; .)),
-		  (.deepseek // empty | . as $d
-		   | if ($d.cny // "") != "" then col("77;107;254"; "DS " + mark($d) + "\($d.cny)元")
-		     elif (($d.usd // "") != "" and (($d.usd | tonumber? // 0) > 0)) then
-		       col("77;107;254"; "DS " + mark($d) + "≈\((($d.usd | tonumber) * ($rate | tonumber) * 100 | round) / 100)元")
-		     elif ($d.error // "") != "" then col("77;107;254"; "DS !") else empty end),
-		  (.glm // empty | windows("GL"; "86;182;194"; .))
-		] | join("  ")
-	' "$cache" 2>/dev/null || return 0
-}
-
 # vigil_render_status <count> <auto> — the ONLY place the status format
 # string is built. Uses no pane-derived data and no #() command
 # substitution (Pitfall 5).
 vigil_render_status() {
-	local count="$1" auto="$2" base usage
+	local count="$1" auto="$2"
 	if [[ "$auto" == "on" ]]; then
-		base="#[fg=white]${count} Vigil #[fg=green]●#[default]"
+		printf '%s' "#[fg=white]${count} Vigil #[fg=green]●#[default]"
 	else
-		base="#[fg=white]${count} Vigil #[fg=red]●#[default]"
-	fi
-	usage="$(vigil_usage_segment)"
-	if [[ -n "$usage" ]]; then
-		printf '%s %s' "$base" "$usage"
-	else
-		printf '%s' "$base"
+		printf '%s' "#[fg=white]${count} Vigil #[fg=red]●#[default]"
 	fi
 }
 
