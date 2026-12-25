@@ -22,10 +22,25 @@ let
       ];
     }
   ];
+  # vigil-hook-subagent keeps the per-pane running-subagent count, so Stop does
+  # not enqueue a pane whose main thread is only waiting on a subagent.
+  subagent = matcher: action: [
+    ({
+      hooks = [
+        {
+          type = "command";
+          command = "${scriptsDir}/vigil-hook-subagent ${action}";
+        }
+      ];
+    } // optionalAttrs (matcher != null) { inherit matcher; })
+  ];
   hooksStanza = {
     Stop = hook "vigil-hook-stop";
     Notification = hook "vigil-hook-notification";
     UserPromptSubmit = hook "vigil-hook-userpromptsubmit";
+    SessionStart = subagent null "reset";
+    PreToolUse = subagent "Task" "start";
+    SubagentStop = subagent null "stop";
   };
 in
 {
@@ -45,7 +60,8 @@ in
 
     claudeHooks.enable = mkEnableOption ''
       registration of vigil's documented Claude Code hooks (Stop, Notification,
-      UserPromptSubmit) through the settings composer (programs.agentConfig);
+      UserPromptSubmit, and the subagent counter on SessionStart,
+      PreToolUse(Task) and SubagentStop) through the settings composer (programs.agentConfig);
       no effect when that composer is not present'';
   };
 

@@ -56,7 +56,7 @@ in
   cascade-tshmux-disabled = !(hasLine t2) && t2.config.programs.tshmux.extraConfig == "";
   absent-parent-clean = clean t3;
   vigil-only-parent-clean = clean t3b;
-  hooks-events = lib.sort (a: b: a < b) (lib.attrNames hk) == [ "Notification" "Stop" "UserPromptSubmit" ];
+  hooks-events = lib.sort (a: b: a < b) (lib.attrNames hk) == [ "Notification" "PreToolUse" "SessionStart" "Stop" "SubagentStop" "UserPromptSubmit" ];
   hooks-commands-in-package = cmds != [ ] && lib.all (c: lib.hasPrefix pkgPath c) cmds;
   hooks-mergekeys = h1.config.programs.agentConfig.mergeKeys == [ "hooks" ];
   hooks-default-off = h0.config.programs.agentConfig.settings == { } && h0.config.programs.agentConfig.mergeKeys == [ ];
