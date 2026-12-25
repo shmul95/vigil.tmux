@@ -39,7 +39,7 @@ let
     Notification = hook "vigil-hook-notification";
     UserPromptSubmit = hook "vigil-hook-userpromptsubmit";
     SessionStart = subagent null "reset";
-    PreToolUse = subagent "Task" "start";
+    PreToolUse = subagent "Task|Agent" "start";
     SubagentStop = subagent null "stop";
   };
 in
@@ -61,7 +61,7 @@ in
     claudeHooks.enable = mkEnableOption ''
       registration of vigil's documented Claude Code hooks (Stop, Notification,
       UserPromptSubmit, and the subagent counter on SessionStart,
-      PreToolUse(Task) and SubagentStop) through the settings composer (programs.agentConfig);
+      PreToolUse(Task|Agent) and SubagentStop) through the settings composer (programs.agentConfig);
       no effect when that composer is not present'';
   };
 

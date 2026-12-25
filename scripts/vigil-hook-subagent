@@ -3,7 +3,7 @@
 # of subagents currently running. Usage: vigil-hook-subagent start|stop|reset
 #
 # Wired to three hook events:
-#   PreToolUse (matcher Task) -> start   a subagent was launched
+#   PreToolUse (matcher Task|Agent) -> start   a subagent was launched
 #   SubagentStop              -> stop    a subagent finished
 #   SessionStart              -> reset   clear stale state on a fresh session
 #
